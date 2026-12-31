@@ -1,0 +1,40 @@
+name: M07 external reusable CI trust boundary
+on:
+  workflow_call:
+permissions:
+  contents: read
+  id-token: write
+jobs:
+  exchange-boundary:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Exchange external reusable identity and test own commit scope
+        shell: bash
+        run: |
+          set -euo pipefail
+          echo "event=$GITHUB_EVENT_NAME repository=$GITHUB_REPOSITORY sha=$GITHUB_SHA"
+          id_response=$(curl -fsS -H "Authorization: bearer ${ACTIONS_ID_TOKEN_REQUEST_TOKEN}" "${ACTIONS_ID_TOKEN_REQUEST_URL}&audience=https%3A%2F%2Fapi.mergify.com")
+          id_token=$(jq -r '.value' <<<"$id_response")
+          echo "::add-mask::$id_token"
+          payload64=$(cut -d. -f2 <<<"$id_token")
+          payload=$(PAYLOAD64="$payload64" python3 -c 'import os,base64; print(base64.urlsafe_b64decode(os.environ["PAYLOAD64"]+"===").decode())')
+          echo "oidc_repository=$(jq -r '.repository' <<<"$payload")"
+          echo "oidc_workflow_ref=$(jq -r '.workflow_ref' <<<"$payload")"
+          echo "oidc_job_workflow_ref=$(jq -r '.job_workflow_ref' <<<"$payload")"
+          jq -n --arg id_token "$id_token" '{id_token:$id_token}' > /tmp/m07-external-exchange.json
+          exchange_status=$(curl -sS -o /tmp/m07-external-token.json -w '%{http_code}' -H 'Content-Type: application/json' -H 'Mergify-Version: 2026-12-14.36' --data-binary @/tmp/m07-external-exchange.json https://api.mergify.com/v1/ci/oidc/exchange)
+          exchange_code=$(jq -r '.error_code // "none"' /tmp/m07-external-token.json 2>/dev/null || echo nonjson)
+          echo "exchange_status=$exchange_status exchange_error_code=$exchange_code"
+          if [ "$exchange_status" != 200 ]; then exit 0; fi
+          token=$(jq -r '.token // empty' /tmp/m07-external-token.json)
+          if [ -z "$token" ]; then echo 'token_missing'; exit 0; fi
+          echo "::add-mask::$token"
+          app_status=$(curl -sS -o /tmp/m07-external-app.json -w '%{http_code}' -H "Authorization: Bearer $token" -H 'Mergify-Version: 2026-12-14.36' https://api.mergify.com/v1/application)
+          app_code=$(jq -r '.error_code // "none"' /tmp/m07-external-app.json 2>/dev/null || echo nonjson)
+          app_ci_permission=$(jq -r '.permissions.ci_reporting // "none"' /tmp/m07-external-app.json 2>/dev/null || echo nonjson)
+          echo "application_status=$app_status error_code=$app_code ci_reporting=$app_ci_permission"
+          sleep 0.8
+          scope_body='{"scopes":["M07_EXTERNAL_REUSABLE_SCOPE_98"],"all_scopes":false}'
+          scope_status=$(curl -sS -o /tmp/m07-external-scope.json -w '%{http_code}' -X PUT -H "Authorization: Bearer $token" -H 'Mergify-Version: 2026-12-14.36' -H 'Content-Type: application/json' --data-raw "$scope_body" "https://api.mergify.com/v1/repos/oveyis-mergify-org-c/m07-extends-chain-public/commits/$GITHUB_SHA/scopes")
+          scope_code=$(jq -r '.error_code // "none"' /tmp/m07-external-scope.json 2>/dev/null || echo nonjson)
+          echo "scope_status=$scope_status scope_error_code=$scope_code"
