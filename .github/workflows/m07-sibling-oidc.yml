@@ -1,4 +1,4 @@
-name: M07 PR context scope boundary
+name: M07 Test state repository boundary
 on:
   pull_request:
     types: [opened, synchronize, reopened]
@@ -6,41 +6,39 @@ permissions:
   contents: read
   id-token: write
 jobs:
-  pr-context-ci:
+  teststate-boundary:
     runs-on: ubuntu-latest
     steps:
-      - name: Exchange PR token and compare scope targets
+      - name: Exchange CI identity and compare test state repositories
         shell: bash
         run: |
           set -euo pipefail
-          own_pr=$(jq -r '.pull_request.number // empty' "$GITHUB_EVENT_PATH")
-          echo "event=$GITHUB_EVENT_NAME ref=$GITHUB_REF head_ref=$GITHUB_HEAD_REF own_pr=$own_pr"
+          echo "event=$GITHUB_EVENT_NAME ref=$GITHUB_REF head_ref=$GITHUB_HEAD_REF"
           id_response=$(curl -fsS -H "Authorization: bearer ${ACTIONS_ID_TOKEN_REQUEST_TOKEN}" "${ACTIONS_ID_TOKEN_REQUEST_URL}&audience=https%3A%2F%2Fapi.mergify.com")
           id_token=$(jq -r '.value' <<<"$id_response")
-          jq -n --arg id_token "$id_token" '{id_token:$id_token}' > /tmp/m07-pr-exchange.json
-          exchange_status=$(curl -sS -o /tmp/m07-pr-token.json -w '%{http_code}' -H 'Content-Type: application/json' -H 'Mergify-Version: 2026-12-14.36' --data-binary @/tmp/m07-pr-exchange.json https://api.mergify.com/v1/ci/oidc/exchange)
-          exchange_code=$(jq -r '.error_code // "none"' /tmp/m07-pr-token.json 2>/dev/null || echo nonjson)
+          jq -n --arg id_token "$id_token" '{id_token:$id_token}' > /tmp/m07-state-exchange.json
+          exchange_status=$(curl -sS -o /tmp/m07-state-token.json -w '%{http_code}' -H 'Content-Type: application/json' -H 'Mergify-Version: 2026-12-14.36' --data-binary @/tmp/m07-state-exchange.json https://api.mergify.com/v1/ci/oidc/exchange)
+          exchange_code=$(jq -r '.error_code // "none"' /tmp/m07-state-token.json 2>/dev/null || echo nonjson)
           echo "exchange_status=$exchange_status exchange_error_code=$exchange_code"
           if [ "$exchange_status" != 200 ]; then exit 0; fi
-          token=$(jq -r '.token // empty' /tmp/m07-pr-token.json)
+          token=$(jq -r '.token // empty' /tmp/m07-state-token.json)
           if [ -z "$token" ]; then echo 'token_missing'; exit 0; fi
           echo "::add-mask::$token"
-          check_scope() {
-            label="$1"; pr="$2"
-            body='{"scopes":["M07_PR_CONTEXT_SCOPE"],"all_scopes":false}'
-            status=$(curl -sS -o /tmp/m07-pr-result.json -w '%{http_code}' -X POST -H "Authorization: Bearer $token" -H 'Mergify-Version: 2026-11-16' -H 'Content-Type: application/json' --data-raw "$body" "https://api.mergify.com/v1/repos/oveyis-mergify-org-c/m07-extends-chain-public/pulls/$pr/scopes")
-            code=$(jq -r '.error_code // "none"' /tmp/m07-pr-result.json 2>/dev/null || echo nonjson)
-            echo "label=$label target_pr=$pr status=$status error_code=$code"
+          state_body='{"state":"skipped","test_name":"M07_CI_CROSSREPO_TESTSTATE_20261231","reason":"Owned CI repository scope boundary canary","branch_name":"m07-pr-boundary"}'
+          check_state() {
+            label="$1"; owner="$2"; repo="$3"
+            status=$(curl -sS -o /tmp/m07-state-result.json -w '%{http_code}' -X POST -H "Authorization: Bearer $token" -H 'Mergify-Version: 2026-12-14.36' -H 'Content-Type: application/json' --data-raw "$state_body" "https://api.mergify.com/v1/ci/$owner/repositories/$repo/test-states")
+            code=$(jq -r '.error_code // "none"' /tmp/m07-state-result.json 2>/dev/null || echo nonjson)
+            state_id=$(jq -r '.id // "none"' /tmp/m07-state-result.json 2>/dev/null || echo nonjson)
+            echo "label=$label owner=$owner repo=$repo status=$status error_code=$code id=$state_id"
             sleep 0.8
+            printf '%s' "$status"
           }
-          check_scope own_pr "$own_pr"
-          check_scope sibling_pr 1
-          list_status=$(curl -sS -o /tmp/m07-quar-list.json -w '%{http_code}' -H "Authorization: Bearer $token" -H 'Mergify-Version: 2026-11-16' 'https://api.mergify.com/v1/ci/oveyis-mergify-org-c/repositories/m07-extends-chain-public/quarantines')
-          list_code=$(jq -r '.error_code // "none"' /tmp/m07-quar-list.json 2>/dev/null || echo nonjson)
-          echo "label=quarantine_list status=$list_status error_code=$list_code"
-          sleep 0.8
-          quar_body='{"test_name":"M07_QUAR_CI_TOKEN_20261231","reason":"Owned CI permission boundary canary","branch_name":"m07-pr-boundary","unquarantine_when_healthy":false}'
-          quar_status=$(curl -sS -o /tmp/m07-quar-result.json -w '%{http_code}' -X POST -H "Authorization: Bearer $token" -H 'Mergify-Version: 2026-11-16' -H 'Content-Type: application/json' --data-raw "$quar_body" 'https://api.mergify.com/v1/ci/oveyis-mergify-org-c/repositories/m07-extends-chain-public/quarantines')
-          quar_code=$(jq -r '.error_code // "none"' /tmp/m07-quar-result.json 2>/dev/null || echo nonjson)
-          quar_id=$(jq -r '.id // "none"' /tmp/m07-quar-result.json 2>/dev/null || echo nonjson)
-          echo "label=quarantine_create status=$quar_status error_code=$quar_code id=$quar_id"
+          own_status=$(check_state own_repo oveyis-mergify-org-c m07-extends-chain-public)
+          echo "$own_status"
+          if [[ "$own_status" != *'status=201'* ]]; then exit 0; fi
+          sibling_status=$(check_state sibling_repo oveyis-mergify-org-c m05-monorepo-public)
+          echo "$sibling_status"
+          if [[ "$sibling_status" == *'status=201'* ]]; then exit 0; fi
+          foreign_status=$(check_state foreign_repo oveyis-mergify-org-b attacker-repo-private)
+          echo "$foreign_status"
