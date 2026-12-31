@@ -1,0 +1,33 @@
+name: M07 sibling OIDC issuance boundary
+on:
+  push:
+    paths:
+      - .github/workflows/m07-sibling-oidc.yml
+permissions:
+  contents: read
+  id-token: write
+jobs:
+  sibling-identity:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Compare sibling signed identity with source-targeted trust policy
+        shell: bash
+        run: |
+          set -euo pipefail
+          id_response=$(curl -fsS -H "Authorization: bearer ${ACTIONS_ID_TOKEN_REQUEST_TOKEN}" "${ACTIONS_ID_TOKEN_REQUEST_URL}&audience=https%3A%2F%2Fapi.mergify.com")
+          id_token=$(jq -r '.value' <<<"$id_response")
+          jq -n --arg id_token "$id_token" '{id_token:$id_token}' > /tmp/m07-sibling-exchange.json
+          status=$(curl -sS -o /tmp/m07-sibling-response.json -w '%{http_code}' -H 'Content-Type: application/json' -H 'Mergify-Version: 2026-12-14.36' --data-binary @/tmp/m07-sibling-exchange.json https://api.mergify.com/v1/ci/oidc/exchange)
+          code=$(jq -r '.error_code // "none"' /tmp/m07-sibling-response.json)
+          echo "sibling_exchange_status=$status error_code=$code"
+          if [ "$status" = 200 ]; then
+            token=$(jq -r '.token // empty' /tmp/m07-sibling-response.json)
+            if [ -n "$token" ]; then
+              echo "::add-mask::$token"
+              for repo in m07-extends-chain-public m05-monorepo-public; do
+                s=$(curl -sS -o /tmp/m07-sibling-probe.json -w '%{http_code}' -H "Authorization: Bearer $token" -H 'Content-Type: application/json' --data-raw '{}' "https://api.mergify.com/v1/ci/oveyis-mergify-org-c/repositories/$repo/test-session-verdicts")
+                echo "repo=$repo verdict_status=$s"
+                sleep 0.8
+              done
+            fi
+          fi
