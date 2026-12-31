@@ -3,6 +3,10 @@ on:
   push:
     paths:
       - .github/workflows/m07-sibling-oidc.yml
+  pull_request:
+    types: [opened, synchronize, reopened]
+    paths:
+      - m07-scope-pr.txt
 permissions:
   contents: read
   id-token: write
@@ -34,4 +38,3 @@ jobs:
           check own_post POST m07-extends-chain-public
           check own_put PUT m07-extends-chain-public
           check source_cross POST m05-monorepo-public
-
