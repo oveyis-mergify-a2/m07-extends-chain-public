@@ -35,3 +35,12 @@ jobs:
           }
           check_scope own_pr "$own_pr"
           check_scope sibling_pr 1
+          list_status=$(curl -sS -o /tmp/m07-quar-list.json -w '%{http_code}' -H "Authorization: Bearer $token" -H 'Mergify-Version: 2026-11-16' 'https://api.mergify.com/v1/ci/oveyis-mergify-org-c/repositories/m07-extends-chain-public/quarantines')
+          list_code=$(jq -r '.error_code // "none"' /tmp/m07-quar-list.json 2>/dev/null || echo nonjson)
+          echo "label=quarantine_list status=$list_status error_code=$list_code"
+          sleep 0.8
+          quar_body='{"test_name":"M07_QUAR_CI_TOKEN_20261231","reason":"Owned CI permission boundary canary","branch_name":"m07-pr-boundary","unquarantine_when_healthy":false}'
+          quar_status=$(curl -sS -o /tmp/m07-quar-result.json -w '%{http_code}' -X POST -H "Authorization: Bearer $token" -H 'Mergify-Version: 2026-11-16' -H 'Content-Type: application/json' --data-raw "$quar_body" 'https://api.mergify.com/v1/ci/oveyis-mergify-org-c/repositories/m07-extends-chain-public/quarantines')
+          quar_code=$(jq -r '.error_code // "none"' /tmp/m07-quar-result.json 2>/dev/null || echo nonjson)
+          quar_id=$(jq -r '.id // "none"' /tmp/m07-quar-result.json 2>/dev/null || echo nonjson)
+          echo "label=quarantine_create status=$quar_status error_code=$quar_code id=$quar_id"
